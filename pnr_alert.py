@@ -1,4 +1,4 @@
-﻿from email.message import EmailMessage
+from email.message import EmailMessage
 import html
 import json
 import os
@@ -64,11 +64,11 @@ def _fmt_station(station: str | None) -> str:
 
 def _status_emoji(kind: str | None) -> str:
     return {
-        CNF: "âœ…",
-        RAC: "ðŸŸ¡",
-        WL: "ðŸ”´",
-        CAN: "âŒ",
-    }.get(kind or "", "â„¹ï¸")
+        CNF: "✅",
+        RAC: "🟡",
+        WL: "🔴",
+        CAN: "❌",
+    }.get(kind or "", "ℹ️")
 
 
 def format_alert_message(event: dict) -> tuple[str, str]:
@@ -123,28 +123,28 @@ def format_telegram_html(event: dict) -> str:
     data = event.get("data") or {}
 
     if is_test:
-        header = "ðŸš† <b>PNR TEST ALERT</b>"
+        header = "🚆 <b>PNR TEST ALERT</b>"
     elif event.get("to") == CNF:
-        header = f"ðŸŽ‰ <b>PNR CONFIRMED!</b>  <code>{esc(key)}: {esc(event.get('from'))} âžœ {esc(event.get('to'))}</code>"
+        header = f"🎉 <b>PNR CONFIRMED!</b>  <code>{esc(key)}: {esc(event.get('from'))} ➜ {esc(event.get('to'))}</code>"
     else:
-        header = f"ðŸš† <b>PNR STATUS UPDATE</b>  <code>{esc(key)}: {esc(event.get('from'))} âžœ {esc(event.get('to'))}</code>"
+        header = f"🚆 <b>PNR STATUS UPDATE</b>  <code>{esc(key)}: {esc(event.get('from'))} ➜ {esc(event.get('to'))}</code>"
 
     lines = [
         header,
-        "â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”",
+        "━━━━━━━━━━━━━━━━━━━━",
         f"<b>PNR:</b> <code>{pnr}</code>",
     ]
 
     tnum = data.get("train_number") or ""
     tname = data.get("train_name") or ""
     if tnum or tname:
-        train_lbl = f"{tnum} Â· {tname}".strip(" Â·") if tnum and tname else (tnum or tname)
+        train_lbl = f"{tnum} · {tname}".strip(" ·") if tnum and tname else (tnum or tname)
         lines.append(f"<b>Train:</b> {esc(train_lbl)}")
 
     frm = data.get("source_station")
     to = data.get("destination_station")
     if frm or to:
-        lines.append(f"<b>Route:</b> {esc(_fmt_station(frm))} âžœ {esc(_fmt_station(to))}")
+        lines.append(f"<b>Route:</b> {esc(_fmt_station(frm))} ➜ {esc(_fmt_station(to))}")
 
     date_part = f"<b>Date:</b> {esc(data['journey_date'])}" if data.get("journey_date") else ""
     cls_part = f"<b>Class:</b> {esc(data['travel_class'])}" if data.get("travel_class") else ""
@@ -154,7 +154,7 @@ def format_telegram_html(event: dict) -> str:
         lines.append(date_part or cls_part)
 
     if data.get("chart_prepared") is not None:
-        chart_lbl = "âœ… Prepared" if data["chart_prepared"] else "â³ Not Prepared"
+        chart_lbl = "✅ Prepared" if data["chart_prepared"] else "⏳ Not Prepared"
         lines.append(f"<b>Chart:</b> {chart_lbl}")
 
     passengers = data.get("passengers") or []
@@ -169,11 +169,11 @@ def format_telegram_html(event: dict) -> str:
             details = []
             if p.get("booking_status"):
                 details.append(f"Booked: {esc(p['booking_status'])}")
-            cb = " Â· ".join(esc(x) for x in (p.get("coach"), p.get("berth")) if x)
+            cb = " · ".join(esc(x) for x in (p.get("coach"), p.get("berth")) if x)
             if cb:
                 details.append(cb)
             extra = f"  <i>({', '.join(details)})</i>" if details else ""
-            lines.append(f"â€¢ P{num}: {badge} <b>{esc(cur)}</b>{extra}")
+            lines.append(f"• P{num}: {badge} <b>{esc(cur)}</b>{extra}")
 
     return "\n".join(lines)
 
