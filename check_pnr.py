@@ -24,7 +24,7 @@ def main() -> int:
         print("Error: PNR_NUMBER must be a 10-digit number.", file=sys.stderr)
         return 2
 
-    trigger = (os.environ.get("PNR_TRIGGER") or "to_cnf").strip()
+    trigger = (os.environ.get("PNR_TRIGGER") or "any_change").strip()
     notify_raw = (os.environ.get("PNR_NOTIFY") or "console,telegram").strip()
     state_file = (os.environ.get("PNR_STATE_FILE") or "pnr_state.json").strip()
     test_alert = _is_truthy(os.environ.get("TEST_ALERT"))

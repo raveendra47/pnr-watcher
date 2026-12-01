@@ -18,7 +18,7 @@ Optional (if you also want Email alerts):
 * `ALERT_EMAIL_TO` — Recipient email address
 
 Optional **Repository Variables** (**Variables** tab next to Secrets):
-* `PNR_TRIGGER` — `to_cnf` *(default)*, `rac_to_cnf`, or `any_change`
+* `PNR_TRIGGER` — `any_change` *(default)*, `to_cnf`, or `rac_to_cnf`
 * `PNR_NOTIFY` — `console,telegram` *(default)*, `console,email`, or `all`
 
 ## 3. Push `pnr_watcher` to GitHub
