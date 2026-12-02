@@ -1,9 +1,12 @@
 name: PNR Status Watch
 
 on:
+  push:
+    branches:
+      - main
   schedule:
-    # Runs every 3 hours (UTC)
-    - cron: "0 */3 * * *"
+    # Runs every 3 hours (UTC) at :17 past the hour to avoid :00 queue delays
+    - cron: "17 */3 * * *"
   workflow_dispatch:
     inputs:
       test_alert:
