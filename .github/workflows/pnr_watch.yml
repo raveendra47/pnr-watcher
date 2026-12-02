@@ -16,10 +16,11 @@ on:
         required: false
         type: choice
         options:
+          - periodic
           - any_change
           - to_cnf
           - rac_to_cnf
-        default: any_change
+        default: periodic
 
 concurrency:
   group: pnr-watch
@@ -60,7 +61,8 @@ jobs:
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           ALERT_EMAIL_TO: ${{ secrets.ALERT_EMAIL_TO }}
-          PNR_TRIGGER: ${{ inputs.trigger || vars.PNR_TRIGGER || 'any_change' }}
+          PNR_TRIGGER: ${{ inputs.trigger || vars.PNR_TRIGGER || 'periodic' }}
           PNR_NOTIFY: ${{ vars.PNR_NOTIFY || 'console,telegram' }}
+          PNR_PERIODIC: ${{ vars.PNR_PERIODIC || 'false' }}
           TEST_ALERT: ${{ inputs.test_alert || 'false' }}
         run: python check_pnr.py

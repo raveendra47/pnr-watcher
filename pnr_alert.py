@@ -8,9 +8,9 @@ import sys
 import time
 import requests
 
-from pnr_lookup import CAN, CNF, RAC, WL, norm_kind
+from pnr_lookup import CAN, CNF, RAC, WL, norm_kind, norm_status
 
-_TRIGGERS = ("rac_to_cnf", "to_cnf", "any_change")
+_TRIGGERS = ("rac_to_cnf", "to_cnf", "any_change", "periodic")
 _CHANNELS = ("console", "telegram", "email")
 _OPEN_KINDS = {RAC, WL}
 
@@ -29,21 +29,49 @@ def status_map(data: dict) -> dict:
     return {str(i): kind for i, kind in enumerate(data.get("statuses") or []) if kind}
 
 
-def find_transitions(prev_map: dict, curr_map: dict, trigger: str = "rac_to_cnf") -> list:
+def detail_map(data: dict) -> dict:
+    """Return normalized exact passenger statuses (e.g. 'RAC 10', 'WL 15', 'CNF')."""
+    if not data or not data.get("found"):
+        return {}
+    passengers = data.get("passengers") or []
+    if passengers:
+        out = {}
+        for i, p in enumerate(passengers):
+            key = f"p{p.get('number') if p.get('number') is not None else i}"
+            cur = norm_status(p.get("current_status") or p.get("kind") or "")
+            if cur:
+                out[key] = cur
+        return out
+    return {str(i): norm_status(s) for i, s in enumerate(data.get("statuses") or []) if s}
+
+
+def find_transitions(
+    prev_map: dict,
+    curr_map: dict,
+    trigger: str = "rac_to_cnf",
+    prev_details: dict | None = None,
+    curr_details: dict | None = None,
+) -> list:
     events = []
     for key, cur in curr_map.items():
         old = prev_map.get(key)
-        if old is None or old == cur:
+        if old is None:
             continue
-        fire = False
-        if trigger == "rac_to_cnf":
-            fire = old == RAC and cur == CNF
-        elif trigger == "to_cnf":
-            fire = old in _OPEN_KINDS and cur == CNF
-        elif trigger == "any_change":
-            fire = cur != "UNKNOWN"
-        if fire:
-            events.append({"key": key, "from": old, "to": cur})
+        if old != cur:
+            fire = False
+            if trigger == "rac_to_cnf":
+                fire = old == RAC and cur == CNF
+            elif trigger == "to_cnf":
+                fire = old in _OPEN_KINDS and cur == CNF
+            elif trigger in ("any_change", "periodic"):
+                fire = cur != "UNKNOWN"
+            if fire:
+                events.append({"key": key, "from": old, "to": cur})
+        elif trigger in ("any_change", "periodic") and prev_details and curr_details:
+            old_det = prev_details.get(key)
+            cur_det = curr_details.get(key)
+            if old_det and cur_det and old_det != cur_det and cur != "UNKNOWN":
+                events.append({"key": key, "from": old_det, "to": cur_det})
     return events
 
 
@@ -76,11 +104,15 @@ def format_alert_message(event: dict) -> tuple[str, str]:
     pnr = event.get("pnr", "")
     key = event.get("key", "")
     is_test = bool(event.get("test"))
+    is_periodic = bool(event.get("periodic"))
     data = event.get("data") or {}
 
     if is_test:
         subject = f"PNR Test Alert: {pnr}"
         lines = [f"[PNR TEST ALERT] {pnr}"]
+    elif is_periodic:
+        subject = f"PNR Periodic Update: {pnr}"
+        lines = [f"[PNR PERIODIC UPDATE] {pnr}"]
     else:
         subject = f"PNR Status {pnr}: {key} {event.get('from')} -> {event.get('to')}"
         lines = [f"[PNR ALERT] {pnr} {key}: {event.get('from')} -> {event.get('to')}"]
@@ -120,10 +152,13 @@ def format_telegram_html(event: dict) -> str:
     pnr = esc(event.get("pnr", ""))
     key = event.get("key", "")
     is_test = bool(event.get("test"))
+    is_periodic = bool(event.get("periodic"))
     data = event.get("data") or {}
 
     if is_test:
         header = "🚆 <b>PNR TEST ALERT</b>"
+    elif is_periodic:
+        header = "⏱️ <b>PNR PERIODIC UPDATE</b>"
     elif event.get("to") == CNF:
         header = f"🎉 <b>PNR CONFIRMED!</b>  <code>{esc(key)}: {esc(event.get('from'))} ➜ {esc(event.get('to'))}</code>"
     else:
@@ -295,14 +330,16 @@ def check_pnr_once(
     trigger: str = "rac_to_cnf",
     notify=None,
     fetch=None,
+    periodic: bool = False,
 ) -> dict:
-    """Run a single PNR check against persisted state, alerting on transitions."""
+    """Run a single PNR check against persisted state, alerting on transitions or periodic updates."""
     if trigger not in _TRIGGERS:
         raise ValueError(f"Invalid trigger '{trigger}'. Valid: {', '.join(_TRIGGERS)}")
     pnr = str(pnr).strip()
     fetch = fetch or pnr_lookup.get_pnr_data
     notify = notify or console_notify
     path = Path(state_file)
+    send_periodic = periodic or trigger == "periodic"
 
     state: dict = {}
     if path.exists():
@@ -315,21 +352,29 @@ def check_pnr_once(
 
     curr = fetch(pnr)
     curr_map = status_map(curr)
+    curr_details = detail_map(curr)
     prev_entry = state.get(pnr) or {}
     prev_map = prev_entry.get("map") if isinstance(prev_entry, dict) else None
+    prev_details = prev_entry.get("details") if isinstance(prev_entry, dict) else None
 
     events = []
     if prev_map and curr.get("found"):
-        for ev in find_transitions(prev_map, curr_map, trigger):
+        for ev in find_transitions(prev_map, curr_map, trigger, prev_details=prev_details, curr_details=curr_details):
             payload = {**ev, "pnr": pnr, "data": curr}
             notify(payload)
             events.append(ev)
+
+    if send_periodic and curr.get("found") and not events:
+        ev = {"key": "periodic", "from": "", "to": "", "periodic": True}
+        notify({**ev, "pnr": pnr, "data": curr})
+        events.append(ev)
 
     if curr.get("found"):
         if path.parent and str(path.parent) != ".":
             path.parent.mkdir(parents=True, exist_ok=True)
         state[pnr] = {
             "map": curr_map,
+            "details": curr_details,
             "statuses": curr.get("statuses") or [],
             "updated_at": int(time.time()),
         }
@@ -365,29 +410,39 @@ def watch_pnr(
     notify=None,
     fetch=None,
     sleep=time.sleep,
+    periodic: bool = False,
 ) -> dict:
     if trigger not in _TRIGGERS:
         raise ValueError(f"Invalid trigger '{trigger}'. Valid: {', '.join(_TRIGGERS)}")
     pnr = str(pnr).strip()
     fetch = fetch or pnr_lookup.get_pnr_data
     notify = notify or console_notify
+    send_periodic = periodic or trigger == "periodic"
 
     prev_map: dict = {}
+    prev_details: dict = {}
     prev_data: dict | None = None
     polls = 0
 
     while True:
         curr = fetch(pnr)
         curr_map = status_map(curr)
+        curr_details = detail_map(curr)
 
+        events = []
         if prev_data is not None:
-            for ev in find_transitions(prev_map, curr_map, trigger):
+            for ev in find_transitions(prev_map, curr_map, trigger, prev_details=prev_details, curr_details=curr_details):
                 notify({**ev, "pnr": pnr, "data": curr})
+                events.append(ev)
+
+        if send_periodic and curr.get("found") and not events:
+            notify({"pnr": pnr, "key": "periodic", "from": "", "to": "", "periodic": True, "data": curr})
 
         if is_done(curr, curr_map):
             return curr
 
         prev_map = curr_map
+        prev_details = curr_details
         prev_data = curr
         polls += 1
         if max_polls is not None and polls >= max_polls:

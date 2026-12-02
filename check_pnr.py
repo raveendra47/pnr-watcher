@@ -24,10 +24,11 @@ def main() -> int:
         print("Error: PNR_NUMBER must be a 10-digit number.", file=sys.stderr)
         return 2
 
-    trigger = (os.environ.get("PNR_TRIGGER") or "any_change").strip()
+    trigger = (os.environ.get("PNR_TRIGGER") or "periodic").strip()
     notify_raw = (os.environ.get("PNR_NOTIFY") or "console,telegram").strip()
     state_file = (os.environ.get("PNR_STATE_FILE") or "pnr_state.json").strip()
     test_alert = _is_truthy(os.environ.get("TEST_ALERT"))
+    periodic = _is_truthy(os.environ.get("PNR_PERIODIC"))
 
     channels = parse_notify_channels(notify_raw)
     pl = PNRLookup()
@@ -40,7 +41,7 @@ def main() -> int:
         return 0
 
     notifier = build_notifier(channels, raise_on_error=True)
-    summary = check_pnr_once(pl, pnr, state_file=state_file, trigger=trigger, notify=notifier)
+    summary = check_pnr_once(pl, pnr, state_file=state_file, trigger=trigger, notify=notifier, periodic=periodic)
     if isinstance(summary.get("data"), dict):
         summary["data"] = {k: v for k, v in summary["data"].items() if k != "raw_html"}
     print(json.dumps(summary, indent=2, default=str))
