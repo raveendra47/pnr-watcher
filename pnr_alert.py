@@ -4,11 +4,13 @@ import json
 import os
 from pathlib import Path
 import smtplib
+import socket
 import sys
 import time
 import requests
+import urllib3.util.connection as urllib3_cn
 
-from pnr_lookup import CAN, CNF, RAC, WL, norm_kind, norm_status
+from pnr_lookup import CAN, CNF, RAC, UNKNOWN, WL, norm_kind, norm_status
 
 _TRIGGERS = ("rac_to_cnf", "to_cnf", "any_change", "periodic")
 _CHANNELS = ("console", "telegram", "email")
@@ -26,7 +28,12 @@ def status_map(data: dict) -> dict:
             kind = p.get("kind") or norm_kind(p.get("current_status"))
             out[key] = kind
         return out
-    return {str(i): kind for i, kind in enumerate(data.get("statuses") or []) if kind}
+    out = {}
+    for i, s in enumerate(data.get("statuses") or []):
+        kind = norm_kind(s)
+        if kind != UNKNOWN:
+            out[str(i)] = kind
+    return out
 
 
 def detail_map(data: dict) -> dict:
@@ -64,13 +71,13 @@ def find_transitions(
             elif trigger == "to_cnf":
                 fire = old in _OPEN_KINDS and cur == CNF
             elif trigger in ("any_change", "periodic"):
-                fire = cur != "UNKNOWN"
+                fire = cur != UNKNOWN
             if fire:
                 events.append({"key": key, "from": old, "to": cur})
         elif trigger in ("any_change", "periodic") and prev_details and curr_details:
             old_det = prev_details.get(key)
             cur_det = curr_details.get(key)
-            if old_det and cur_det and old_det != cur_det and cur != "UNKNOWN":
+            if old_det and cur_det and old_det != cur_det and cur != UNKNOWN:
                 events.append({"key": key, "from": old_det, "to": cur_det})
     return events
 
@@ -223,13 +230,31 @@ def console_notify(event: dict) -> None:
         pass
 
 
+def _post_json(
+    url: str,
+    payload: dict,
+    timeout: int = 15,
+    force_ipv4: bool = False,
+) -> requests.Response:
+    if not force_ipv4:
+        return requests.post(url, json=payload, timeout=timeout)
+    orig_gai = urllib3_cn.allowed_gai_family
+    urllib3_cn.allowed_gai_family = lambda: socket.AF_INET
+    try:
+        return requests.post(url, json=payload, timeout=timeout)
+    finally:
+        urllib3_cn.allowed_gai_family = orig_gai
+
+
 def send_telegram(
     message: str,
     bot_token: str | None = None,
     chat_id: str | None = None,
     parse_mode: str | None = "HTML",
+    max_attempts: int = 4,
+    timeout: int = 15,
 ) -> None:
-    """Send a notification message via Telegram Bot API."""
+    """Send a notification message via Telegram Bot API with retries and IPv4 fallback."""
     token = (bot_token or os.environ.get("TELEGRAM_BOT_TOKEN", "")).strip()
     cid = (chat_id or os.environ.get("TELEGRAM_CHAT_ID", "")).strip()
     if not token or not cid:
@@ -238,8 +263,42 @@ def send_telegram(
     payload = {"chat_id": cid, "text": message}
     if parse_mode:
         payload["parse_mode"] = parse_mode
-    resp = requests.post(url, json=payload, timeout=15)
-    resp.raise_for_status()
+
+    last_exc: Exception | None = None
+    for attempt in range(1, max_attempts + 1):
+        # Attempt 1 uses default routing; retries force IPv4 to avoid IPv6 TLS resets on CI runners
+        force_ipv4 = attempt > 1
+        try:
+            resp = _post_json(url, payload, timeout=timeout, force_ipv4=force_ipv4)
+            status_code = getattr(resp, "status_code", None)
+            if status_code in (429, 500, 502, 503, 504):
+                last_exc = requests.HTTPError(
+                    f"Telegram HTTP {status_code}: {getattr(resp, 'text', '')}",
+                    response=resp,
+                )
+                if attempt < max_attempts:
+                    headers = getattr(resp, "headers", None) or {}
+                    try:
+                        retry_after = float(headers.get("Retry-After", 0))
+                    except (TypeError, ValueError):
+                        retry_after = 0.0
+                    time.sleep(max(retry_after, float(2 ** attempt)))
+                    continue
+                raise last_exc
+            if isinstance(status_code, int) and status_code >= 400:
+                raise requests.HTTPError(
+                    f"Telegram HTTP {status_code}: {getattr(resp, 'text', '')}",
+                    response=resp,
+                )
+            resp.raise_for_status()
+            return
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
+            last_exc = exc
+            if attempt < max_attempts:
+                time.sleep(2 ** attempt)
+
+    assert last_exc is not None
+    raise last_exc
 
 
 def send_email(
@@ -307,6 +366,7 @@ def build_notifier(
 
     def _notify(event: dict) -> None:
         subject, body = format_alert_message(event)
+        errors: list[Exception] = []
         for ch in selected:
             try:
                 if ch == "console":
@@ -316,9 +376,10 @@ def build_notifier(
                 elif ch == "email":
                     send_email(subject, body)
             except Exception as exc:
-                if raise_on_error:
-                    raise
+                errors.append(exc)
                 print(f"[PNR ALERT ERROR] {ch} failed: {exc}", file=sys.stderr, flush=True)
+        if errors and raise_on_error:
+            raise errors[0]
 
     return _notify
 
