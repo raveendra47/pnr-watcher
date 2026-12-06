@@ -62,30 +62,38 @@ def main() -> int:
     pl = PNRLookup()
     notifier = build_notifier(channels, raise_on_error=True)
     summaries = []
+    had_error = False
 
     for pnr in pnrs:
-        if test_alert:
-            curr = send_test_alert(pl, pnr, notifier)
-            clean = {k: v for k, v in curr.items() if k != "raw_html"}
-            summaries.append({"test_alert_sent": channels, "pnr": pnr, "data": clean})
-            continue
+        try:
+            if test_alert:
+                curr = send_test_alert(pl, pnr, notifier)
+                clean = {k: v for k, v in curr.items() if k != "raw_html"}
+                summaries.append({"test_alert_sent": channels, "pnr": pnr, "data": clean})
+                continue
 
-        summary = check_pnr_once(
-            pl,
-            pnr,
-            state_file=state_file,
-            trigger=trigger,
-            notify=notifier,
-            periodic=periodic,
-        )
-        if isinstance(summary.get("data"), dict):
-            summary["data"] = {
-                k: v for k, v in summary["data"].items() if k != "raw_html"
-            }
-        summaries.append(summary)
+            summary = check_pnr_once(
+                pl,
+                pnr,
+                state_file=state_file,
+                trigger=trigger,
+                notify=notifier,
+                periodic=periodic,
+            )
+            if isinstance(summary.get("data"), dict):
+                summary["data"] = {
+                    k: v for k, v in summary["data"].items() if k != "raw_html"
+                }
+            summaries.append(summary)
+        except Exception as exc:
+            had_error = True
+            print(f"Error processing PNR {pnr}: {exc}", file=sys.stderr)
+            summaries.append({"pnr": pnr, "found": False, "error": str(exc)})
 
     print(json.dumps({"pnrs": summaries}, indent=2, default=str))
 
+    if had_error:
+        return 1
     if not test_alert and any(not summary.get("found") for summary in summaries):
         print("Error: One or more PNR lookups failed or were not found.", file=sys.stderr)
         return 1
